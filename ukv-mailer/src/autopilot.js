@@ -129,7 +129,7 @@ async function manageCampaign(c, actions, notes, accounts) {
   }
 
   // 3. Top-up.
-  const unsent = leads.filter(l => l.status === 1 && !contacted(l)).length - toMove.length;
+  let unsent = leads.filter(l => l.status === 1 && !contacted(l)).length - toMove.length;
   // Real daily capacity: the campaign limit, capped by what its sending accounts can do.
   const accLimit = (camp.email_list || []).reduce((t, e) => t + Number(accounts[String(e).toLowerCase()]?.daily_limit || 0), 0);
   const limits = [Number(camp.daily_limit) || 0, accLimit].filter(x => x > 0);
@@ -159,6 +159,16 @@ async function manageCampaign(c, actions, notes, accounts) {
     notes.push(`${name}: paced at ${target}/day to last to ${end}`);
     daily = Math.min(daily, target);
   }
+  // Parked leads (setting autopilot_parked: [{campaign, ids, note}]): unsent leads moved to the hold campaign so a
+  // priority list goes first (8 Dec 2026: HNW BEN DUBAI). They come back once this campaign is down to TOPUP_MIN_DAYS.
+  const parked = JSON.parse(await getSetting("autopilot_parked", "[]") || "[]"), mine = parked.find(p => p.campaign === c.id);
+  if (mine && status === 1 && unsent / daily < TOPUP_MIN_DAYS) {
+    for (let i = 0; i < mine.ids.length; i += 500)
+      await waitJob(await write(() => api("POST", "/leads/move", { ids: mine.ids.slice(i, i + 500), campaign: HOLD_CAMPAIGN(), to_campaign_id: c.id })));
+    if (!DRY) await setSetting("autopilot_parked", JSON.stringify(parked.filter(p => p !== mine)));
+    unsent += mine.ids.length;
+    actions.push(`${name}: ${mine.ids.length} parked lead(s) moved back from the hold campaign (${mine.note || "priority list nearly sent"})`);
+  } else if (mine) notes.push(`${name}: ${mine.ids.length} lead(s) parked in the hold campaign until this one is down to ${TOPUP_MIN_DAYS} days`);
   const days = unsent / daily;
   let added = 0;
   if (status === 1 && days < TOPUP_MIN_DAYS) {
