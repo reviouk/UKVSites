@@ -251,7 +251,7 @@ async function pickFresh(pool, limit, heldDomains, { consumerOnly = pool === "go
       AND NOT (${RISKY_DOMAIN_SQL}) ${pool === "google" && consumerOnly ? `AND ${CONSUMER_DOMAIN_SQL}` : ""} AND NOT (split_part(lower(email),'@',2) = ANY($2::text[]))
       AND NOT EXISTS (SELECT 1 FROM enrolments e WHERE e.contact_id=contacts.id)
       AND NOT EXISTS (SELECT 1 FROM suppressions s WHERE s.email=contacts.email)
-    ORDER BY id LIMIT $1`, [limit, heldDomains]);
+    ORDER BY coalesce((extra->>'priority')::int, 0) DESC, id LIMIT $1`, [limit, heldDomains]);   // priority lists first (8 Dec 2026: HNW BEN DUBAI)
 }
 
 async function onceToday(key) {
