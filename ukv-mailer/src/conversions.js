@@ -31,7 +31,8 @@ export async function syncConversions() {
   busy = true;
   convState.lastRun = new Date();
   try {
-    await q("ALTER TABLE contacts ADD COLUMN IF NOT EXISTS converted_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS conversion_event TEXT, ADD COLUMN IF NOT EXISTS instantly_sent_at TIMESTAMPTZ");
+    // (No ALTER TABLE here: schema.sql adds these columns at boot. An ALTER every 10 min took an exclusive lock on
+    //  contacts, queued behind a send in progress and froze the whole app - 3-8 Dec and 9 Dec 2026.)
     // Everyone we have emailed who has not converted yet (most recent first; cap per run to respect rate limits)
     const rows = await all(`
       SELECT c.id, c.email, c.phone, LEAST(min(s.sent_at), c.instantly_sent_at) AS first_sent

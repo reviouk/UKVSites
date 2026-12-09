@@ -9,7 +9,10 @@ if (!url) { console.error("DATABASE_URL is required"); process.exit(1); }
 
 // Render Postgres needs SSL from outside Render; the internal URL works either way.
 const ssl = /render\.com|sslmode=require/.test(url) ? { rejectUnauthorized: false } : undefined;
-export const pool = new Pool({ connectionString: url, ssl, max: 10 });
+// idle_in_transaction_session_timeout: a transaction left open (e.g. a hung send) is ended by Postgres after 10 min
+// instead of holding locks for days. pool 'error': a dropped idle connection (DB restart) is logged, not a crash.
+export const pool = new Pool({ connectionString: url, ssl, max: 10, idle_in_transaction_session_timeout: 10 * 60_000 });
+pool.on("error", (e) => console.warn("[db] idle client error:", e.message));
 
 export const q = (text, params) => pool.query(text, params);
 export const one = async (text, params) => (await pool.query(text, params)).rows[0] || null;

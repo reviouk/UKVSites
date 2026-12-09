@@ -81,6 +81,16 @@ export const state = { lastTick: null, lastResult: "", sentToday: 0 };
 export function startSender() {
   tick().catch(e => console.error("[sender] tick error", e));
   setInterval(() => tick().catch(e => console.error("[sender] tick error", e)), 60_000);
+  // Watchdog (9 Dec 2026): if no tick has started for 20 min inside the send window, the sender is stuck
+  // (a hung query or SMTP call), so exit and let Render restart the service. Render also emails Rob a failure alert.
+  const started = Date.now();
+  setInterval(() => {
+    const last = state.lastTick ? state.lastTick.getTime() : started;
+    if (inSendWindow() && Date.now() - last > 20 * 60_000) {
+      console.error(`[sender] watchdog: no tick since ${new Date(last).toISOString()}, restarting`);
+      process.exit(1);
+    }
+  }, 2 * 60_000);
 }
 
 export async function todaysCounts() {
