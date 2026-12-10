@@ -162,13 +162,14 @@ async function manageCampaign(c, actions, notes, accounts) {
   // Parked leads (setting autopilot_parked: [{campaign, ids, note}]): unsent leads moved to the hold campaign so a
   // priority list goes first (8 Dec 2026: HNW BEN DUBAI). They come back once this campaign is down to TOPUP_MIN_DAYS.
   const parked = JSON.parse(await getSetting("autopilot_parked", "[]") || "[]"), mine = parked.find(p => p.campaign === c.id);
+  let parkedLeft = 0;   // still in the hold campaign: counts toward runway (10 Dec 2026: false "leads running low" for Dubai)
   if (mine && status === 1 && unsent / daily < TOPUP_MIN_DAYS) {
     for (let i = 0; i < mine.ids.length; i += 500)
       await waitJob(await write(() => api("POST", "/leads/move", { ids: mine.ids.slice(i, i + 500), campaign: HOLD_CAMPAIGN(), to_campaign_id: c.id })));
     if (!DRY) await setSetting("autopilot_parked", JSON.stringify(parked.filter(p => p !== mine)));
     unsent += mine.ids.length;
     actions.push(`${name}: ${mine.ids.length} parked lead(s) moved back from the hold campaign (${mine.note || "priority list nearly sent"})`);
-  } else if (mine) notes.push(`${name}: ${mine.ids.length} lead(s) parked in the hold campaign until this one is down to ${TOPUP_MIN_DAYS} days`);
+  } else if (mine) parkedLeft = mine.ids.length, notes.push(`${name}: ${mine.ids.length} lead(s) parked in the hold campaign until this one is down to ${TOPUP_MIN_DAYS} days`);
   const days = unsent / daily;
   let added = 0;
   if (status === 1 && days < TOPUP_MIN_DAYS) {
@@ -187,8 +188,8 @@ async function manageCampaign(c, actions, notes, accounts) {
     }
   }
   const fresh = (await pickFresh(c.pool, 100000, [...held])).length;
-  const left = unsent + added, daysLeft = left / daily;
-  notes.push(`${name}: ${Number(camp.status) === 2 ? "paused by hand" : status === 1 ? "active" : `status ${status}`}, ${left} unsent (~${daysLeft.toFixed(1)} days at ${daily}/day), ${fresh} fresh verified leads left for it`);
+  const left = unsent + added + parkedLeft, daysLeft = left / daily;
+  notes.push(`${name}: ${Number(camp.status) === 2 ? "paused by hand" : status === 1 ? "active" : `status ${status}`}, ${left} unsent${parkedLeft ? ` incl. ${parkedLeft} parked` : ""} (~${daysLeft.toFixed(1)} days at ${daily}/day), ${fresh} fresh verified leads left for it`);
   autopilotState.campaigns = { ...(autopilotState.campaigns || {}), [c.id]: { name, status, left, daysLeft: Number(daysLeft.toFixed(1)), daily, fresh } };
 
   // 4. Runway warning (weekly).
