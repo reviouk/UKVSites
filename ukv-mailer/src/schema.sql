@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS enrolments (
   UNIQUE (campaign_id, contact_id)
 );
 CREATE INDEX IF NOT EXISTS enrolments_due_idx ON enrolments(status, next_due_at);
+CREATE INDEX IF NOT EXISTS enrolments_pick_idx ON enrolments (current_step DESC, next_due_at) WHERE status = 'active';  -- sender's queue order (10 Dec 2026)
 
 CREATE TABLE IF NOT EXISTS sends (
   id            SERIAL PRIMARY KEY,

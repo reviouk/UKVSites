@@ -182,26 +182,34 @@ export async function tick() {
  * and lanes without capacity are left in the queue untouched.
  */
 async function sendOne(lanes, route) {
-  const providers = Object.keys(route), poolsFor = providers.map(p => route[p]);
   const client = await pool.connect();
   try {
+    // Which "campaign|provider" pairs can send right now: provider not held, and the campaign's lane
+    // (site | campaign pool, else the provider's pool) has capacity. Worked out here rather than with a
+    // join in SQL: that join made Postgres check every due enrolment x provider (11 s per send with an
+    // 11k queue, 10 Dec 2026). This way it walks enrolments_pick_idx in queue order and stops at the first hit.
+    const { rows: camps } = await client.query("SELECT id, site, send_pool FROM campaigns WHERE status='active'");
+    const allowed = [];
+    for (const c of camps) for (const p of Object.keys(route))
+      if (route[p] !== HOLD && lanes.includes(`${c.site}|${c.send_pool || route[p]}`)) allowed.push(`${c.id}|${p}`);
+    if (!allowed.length) return "nothing-due";
     await client.query("BEGIN");
     const { rows } = await client.query(`
-      SELECT e.*, c.name AS campaign_name, c.site AS campaign_site, c.daily_cap AS campaign_cap, COALESCE(c.send_pool, r.pool) AS send_pool,
+      SELECT e.*, c.name AS campaign_name, c.site AS campaign_site, c.daily_cap AS campaign_cap, c.send_pool AS campaign_pool,
+             COALESCE(ct.mail_provider, 'other') AS provider,
              ct.email AS contact_email, ct.first_name, ct.last_name, ct.company, ct.phone, ct.data_source, ct.status AS contact_status
         FROM enrolments e
         JOIN campaigns c ON c.id = e.campaign_id AND c.status = 'active'
         JOIN contacts ct ON ct.id = e.contact_id
-        JOIN unnest($2::text[], $3::text[]) AS r(provider, pool) ON r.provider = COALESCE(ct.mail_provider, 'other')
        WHERE e.status = 'active' AND e.next_due_at <= now()
          AND ct.status = 'active'
-         AND r.pool <> $4
-         AND (c.site || '|' || COALESCE(c.send_pool, r.pool)) = ANY($1)
+         AND (e.campaign_id::text || '|' || COALESCE(ct.mail_provider, 'other')) = ANY($1::text[])
          AND NOT EXISTS (SELECT 1 FROM suppressions s WHERE s.email = ct.email)
        ORDER BY e.current_step DESC, e.next_due_at ASC
-       LIMIT 1 FOR UPDATE OF e SKIP LOCKED`, [lanes, providers, poolsFor, HOLD]);
+       LIMIT 1 FOR UPDATE OF e SKIP LOCKED`, [allowed]);
     const en = rows[0];
     if (!en) { await client.query("ROLLBACK"); return "nothing-due"; }
+    en.send_pool = en.campaign_pool || route[en.provider];
 
     // Per-campaign cap (optional)
     if (en.campaign_cap) {
@@ -213,7 +221,7 @@ async function sendOne(lanes, route) {
       }
     }
 
-    const step = pickVariant(await all("SELECT * FROM steps WHERE campaign_id=$1 AND position=$2 ORDER BY variant", [en.campaign_id, en.current_step + 1]), en.id);
+    const step = pickVariant((await client.query("SELECT * FROM steps WHERE campaign_id=$1 AND position=$2 ORDER BY variant", [en.campaign_id, en.current_step + 1])).rows, en.id);
     if (!step) {
       await client.query("UPDATE enrolments SET status='completed' WHERE id=$1", [en.id]);
       await client.query("COMMIT"); return "skipped";
@@ -252,7 +260,7 @@ async function sendOne(lanes, route) {
       [token, en.id, en.campaign_id, en.contact_id, mailbox.id, step.position, messageId, subject, status, error, step.variant]);
 
     if (status === "sent") {
-      const next = pickVariant(await all("SELECT * FROM steps WHERE campaign_id=$1 AND position=$2 ORDER BY variant", [en.campaign_id, step.position + 1]), en.id);
+      const next = pickVariant((await client.query("SELECT * FROM steps WHERE campaign_id=$1 AND position=$2 ORDER BY variant", [en.campaign_id, step.position + 1])).rows, en.id);
       await client.query(
         `UPDATE enrolments SET current_step=$2, mailbox_id=$3,
                 thread_message_id = COALESCE(thread_message_id, $4), thread_subject = COALESCE(thread_subject, $5),
