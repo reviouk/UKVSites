@@ -174,7 +174,14 @@ async function manageCampaign(c, actions, notes, accounts) {
   let added = 0;
   if (status === 1 && days < TOPUP_MIN_DAYS) {
     const want = Math.max(0, Math.round(TOPUP_TARGET_DAYS * daily - unsent));
-    const rows = await pickFresh(c.pool, want, [...held]);
+    // Instantly plan lead limit: an upload bigger than the room left is refused whole (403), so load only what fits (12 Dec 2026).
+    const plan = (await api("GET", "/workspace-billing/plan-details").catch(() => null))?.subscriptions?.outreach;
+    const room = plan?.total_lead_limit ? Math.max(0, plan.total_lead_limit - plan.current_lead_count) : Infinity;
+    const rows = await pickFresh(c.pool, Math.min(want, room), [...held]);
+    if (room < want) {
+      notes.push(`${name}: Instantly lead limit nearly full (${plan.current_lead_count}/${plan.total_lead_limit}), room for ${room} of ${want} wanted`);
+      if (await onceThisWeek("leadlimit")) await tellRob("Instantly lead limit nearly full", `<p>Instantly holds ${plan.current_lead_count} of ${plan.total_lead_limit} leads, so <b>${h(name)}</b> could only be topped up with ${room} of the ${want} leads it needs. It has ${days.toFixed(1)} days left.</p><p>Delete held or finished leads from Instantly, or raise the plan limit.</p>`);
+    }
     if (rows.length) {
       for (let i = 0; i < rows.length; i += 500) {
         const b = rows.slice(i, i + 500);
